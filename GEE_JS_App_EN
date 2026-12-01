@@ -1,0 +1,1589 @@
+/**
+ * @name
+ * 
+ *      Satellite imagery processing and download application - PINV01-528 (English interface)
+ * 
+ * @description
+ * 
+ *      This is a processing and download tool for the PINV-528 project from CONACYT Paraguay
+ *  
+ * @author
+ * 
+ *      Carlos Giménez
+ * 
+ * @contact
+ * 
+ *      Carlos Giménez - carlos.gimenez@showmewhere.com/ 
+ *      Dr. Pastor Pérez - peperez.estigarribia@pol.una.py/ peperez.estigarribia@gmail.com 
+ *
+ * @version
+ * 
+ *    1.0.0 - CG Access and download data using user's vector
+ *    1.1.0 - CG Updated to interface
+ *    1.1.1 - CG Updated exporting names and other features
+ *    1.1.2 - CG Added parameters report (Need to include the list of images, currently only for periodo completo), also export as csv for each type of time agreggation
+ *    1.1.3 - CG Added image visualization module (Need to list the images by type of time agreggation)
+ *    1.1.4 - CG Edited getQuarterlyStatistics function to consider multiple years
+ *    1.1.4 - CG Added image id for the results based on the temporal units (isoweek_year, quarter_year ) - pending
+ *    1.1.5 - CG Changed S2 TOA collection by S2 SR collections
+ *    1.1.5 - CG Added rescaling procedure of the bands
+ *    1.1.6 - CG Added Cloud and shadows processing (Removals and void filling)
+ *    1.1.7 - CG Variables selection
+ *    1.1.7 - CG Reporting function for each time aggregation type
+ *    1.1.8 - CG Main map raster identification by aggregation type
+ *    2     - CG Added s2cloudless procedure
+ *          - CG Added s2cloudless parametrization
+ *          - CG Added cloud and shadow bands
+ *          - CG Added image count per period band
+ *    2.1   - CG Temporal statistics computed from valid (cloud/shadow-free) observations only
+ *          - CG Gap filling restricted to pixels without valid observations (new QA band 'filled_mask')
+ *          - CG Reference (filler) collection masked with the same cloud/shadow procedure
+ *          - CG pixel_count now reports the number of valid observations per pixel
+ *    2-EN  - CG English interface version
+ * 
+ * @see
+ * 
+ *  Repository - https://github.com/carlosgl91/PINV01-528
+ * 
+ * @comming soon
+ * 
+ * 
+ * Study area subseting by field 
+ * Shadow and cloud masking improvement using s2cloudness procedure 
+ *  Image selecction for inclusion or exclusion
+ *  Including other satelites (not so soon) (v.1.2)
+ * 
+ */
+
+ui.root.clear();
+
+var tools = require('users/charlieswall/functions_cg:appTools');
+var s2_tools = require('users/charlieswall/CARLOSGL07:sentinel_2/S2_functions');
+
+
+var currentDatea = new Date().toISOString().slice(0, 10);
+
+var App = {
+  aoi: null,
+  aoi_drawn: null, // Store the drawn AOI
+  selectedTimeAggregation: null, // To store the selected aggregation type
+  selectedCollection: 'Surface Reflectance (SR)', 
+  filterOptions: {
+    mean: false,
+    median: false,
+    majority: false,
+    filterSize: 3 // Default filter size is 3x3
+  },
+  processedCollection: null,  
+  filteredCollections: {},
+  Image_Col_to_process:null, // This object will store the images filtered by the parameters entered by the user
+  available_variables:{
+    bands: ['B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B8A', 'B9',  'B11', 'B12'],
+    indexes: ['NDVI', 'NDBI','NDWI','SAVI'],
+    
+  },
+  
+  selected_vars:[],
+  selectedVars:null,
+  // Parameters for cloud and shodow masking
+  clouds_shadows_params:{
+    CLOUD_PROB_THRESHOLD: 50,
+    NIR_DARK_THRESHOLD: 0.15,
+    CLOUD_PROJECTION_DIST: 50
+  },
+  //iso_weeks report data
+  r_total_iso_weeks_in_range:null,
+  r_iso_weeks_with_data:null,
+  r_missing_iso_weeks_in_range:null,
+  r_count_missing_isoweeks:null,
+  //variable descriptions
+  
+  
+  report:{
+      // How many quarters we have in the time period
+          // How many images in total
+          // How many images per quarter
+          // How many images per month
+    start_date:null,
+    end_date:null,
+    cloud_cover_perc:null,
+    img_count_total:null,
+    img_count_quarters:null,
+    img_count_months:null,
+    img_count_iso_weeks:null,
+    //Report metadata
+    metadata_for_reporting:  [{
+                              id: 'analysisType',
+                              desc: 'Selected value for the temporal aggregation parameter (Quarterly, ISO Weeks, Full Period)'},
+                              {
+                              id: 'start_date',
+                              desc: 'Start date of the satellite imagery filtering period'},
+                              {
+                              id: 'end_date',
+                              desc: 'End date of the satellite imagery filtering period'},
+                              {
+                              id: 'cloud_cover_perc',
+                              desc: 'Selected value for the cloud cover filter parameter (%)'
+                              },
+                              {
+                              id: 'img_count_iso_weeks',
+                              desc: 'ISO weeks with data available between the specified start and end dates'
+                              },
+                              {
+                              id: 'img_count_months',
+                              desc: 'Months with data available between the specified start and end dates'
+                              },
+                              {
+                              id: 'img_count_total',
+                              desc: 'Total number of filtered and processed images'
+                              },
+                              ]
+  },
+  
+  init: function () {
+    // Calls the UI initialization
+    this.ui.init();
+  },
+  // MODULES
+  /*
+      This module contains two funcitons:
+      1. exportCompositeImages
+      2. exportSpatiallyFilteredImages
+      3. exportAll: This is the general function that calls 1 and 2. It also sets a prefix that is later used in 1 and 2. 
+      */
+  exportModule: {
+  // Function to export composite images (mean, median, etc.)
+  exportCompositeImages: function(compositeCollection, descriptionPrefix, suffix, region, selectedTimeAggregation, batchSize) {
+  print("Pre-export collection", compositeCollection )
+  // Get the list of image IDs without bringing the whole collection to the client
+  compositeCollection.aggregate_array('system:index').evaluate(function(imageIds) {
+    if (!imageIds) return;
+
+    // Split into batches according to batchSize
+    var batches = [];
+    // creates batches of a given size 
+    for (var i = 0; i < imageIds.length; i += batchSize) {
+      //Adds to the list
+      batches.push(imageIds.slice(i, i + batchSize));
+    }
+
+    // Funtion with for each running on each batch
+    // Takes the images, filters them by system index, creates prefix, suffix, start and end dates, year
+    // Finally depending on the time aggregation, creates the name
+    var exportBatch = function(batch) {
+      batch.forEach(function(imageId) {
+        var image = compositeCollection.filter(ee.Filter.eq('system:index', imageId)).first();
+
+        // Build the file name without bringing data to the client
+        var prefix = ee.String(descriptionPrefix);
+        var suffixStr = ee.String(suffix);
+        var startDateStr = ee.String(image.get('start_date'));
+        var endDateStr = ee.String(image.get('end_date'));
+        var year = ee.Date(startDateStr).get('year').format();
+        var quarter = ee.Number(image.get('quarter')).format('%.0f');
+
+        var filename = ee.Algorithms.If(
+          selectedTimeAggregation === 'Quarterly',
+          prefix.cat('_Q').cat(quarter).cat('_Year_').cat(year).cat(suffixStr),
+          ee.Algorithms.If(
+            selectedTimeAggregation === 'ISO Weeks',
+            prefix.cat('_Week').cat(ee.String(image.get('iso_week'))).cat('_Year_').cat(year).cat(suffixStr),
+            ee.Algorithms.If(
+              selectedTimeAggregation === 'Full Period',
+              prefix.cat('_').cat(startDateStr).cat('_to_').cat(endDateStr).cat(suffixStr),
+              prefix.cat('_Year_').cat(year).cat(suffixStr)
+            )
+          )
+        );
+
+        // Get the image resolution scale without pulling data to the client
+        // var scale = image.projection().nominalScale();
+        print('Exporting image:', filename);
+        // print('Scale:', scale);
+
+        // For the name, call getInfo and pass it to the standard export-to-Drive function
+        filename = filename.getInfo();
+
+        Export.image.toDrive({
+          image: image.clip(region),
+          description: filename,
+          fileNamePrefix: filename,
+          folder: "PINV01_Exports",
+          region: region,
+          scale: 10,
+          maxPixels: 1e13
+        });
+
+        
+      });
+    };
+
+    // Run exports in batches
+    batches.forEach(function(batch, batchIndex) {
+      print('Exporting batch', batchIndex + 1, 'of', batches.length);
+      exportBatch(batch);
+    });
+  });
+},
+    
+  exportSpatiallyFilteredImages: function(filteredCollections, descriptionPrefix, suffix, region, selectedTimeAggregation, batchSize) {
+  // Iterate over each filter type in the collections
+  Object.keys(filteredCollections).forEach(function(filterType) {
+    var collection = filteredCollections[filterType];
+
+    // 1) Extract all system:index values in one go (client-side array)
+    collection.aggregate_array('system:index').evaluate(function(imageIds) {
+      // If no images, exit
+      if (!imageIds) return;
+
+      // 2) Split imageIds into batches of size 'batchSize'
+      var batches = [];
+      for (var i = 0; i < imageIds.length; i += batchSize) {
+        batches.push(imageIds.slice(i, i + batchSize));
+      }
+
+      // 3) Define a function to export each batch
+      var exportBatch = function(batch) {
+        batch.forEach(function(imageId) {
+          // Filter to get the single image with this index
+          var image = collection.filter(ee.Filter.eq('system:index', imageId)).first();
+
+          // Build filename on the server side (ee.String)
+          var prefix = ee.String(descriptionPrefix);
+          var suffixStr = ee.String(suffix);
+          var startDateStr = ee.String(image.get('start_date'));
+          var year = ee.Date(startDateStr).get('year').format();
+          var spatial_filter_size = ee.Number(App.filterOptions.filterSize).format('%.0f') 
+
+          // Choose filename based on selectedTimeAggregation, plus "_spf_" + filterType
+          var filename = ee.Algorithms.If(
+            ee.String(selectedTimeAggregation).compareTo('Quarterly').eq(0),
+            prefix.cat('_Q')
+                  .cat(ee.Number(image.get('quarter')).format('%.0f'))
+                  .cat('_Year_')
+                  .cat(year)
+                  .cat('_spf_')
+                  .cat(spatial_filter_size)
+                  .cat('_')
+                  .cat(filterType)
+                  .cat(suffixStr),
+            ee.Algorithms.If(
+              ee.String(selectedTimeAggregation).compareTo('ISO Weeks').eq(0),
+              prefix.cat('_Week')
+                    .cat(ee.String(image.get('iso_week')))
+                    .cat('_Year_')
+                    .cat(year)
+                    .cat('_spf_')
+                    .cat(spatial_filter_size)
+                    .cat('_')
+                    .cat(filterType)
+                    .cat(suffixStr),
+              // Default (no quarter or iso_week)
+              prefix.cat('_Year_')
+                    .cat(year)
+                    .cat('_spf_')
+                    .cat(spatial_filter_size)
+                    .cat('_')
+                    .cat(filterType)
+                    .cat(suffixStr)
+            )
+          );
+
+           
+          var scale = 10;
+
+          // Convert ee.String to a plain JS string for Export
+          var filenameJS = filename.getInfo();
+
+          print('Exporting image for filter:', filterType, ' => ', filenameJS);
+
+          // 4) Set up the export
+          Export.image.toDrive({
+            image: image.clip(region),
+            description: filenameJS,
+            fileNamePrefix: filenameJS,
+            folder: "PINV01_Exports",
+            region: region,
+            scale: scale,
+            maxPixels: 1e13
+          });
+        });
+      };
+
+      // 5) Export each batch in sequence
+      batches.forEach(function(batch, batchIndex) {
+        print('Exporting batch', batchIndex + 1, 'of', batches.length, 'for filter:', filterType);
+        exportBatch(batch);
+      });
+    });
+  });
+    
+  },
+  exportReportImageList: function(compositeCollection){
+    
+    var csv_file_name;
+    if (App.selectedTimeAggregation === 'ISO Weeks') {
+        csv_file_name = 'ISO_week';
+    } else if (App.selectedTimeAggregation === 'Quarterly') {
+        csv_file_name = 'Quarter';
+    } else if (App.selectedTimeAggregation === 'Full Period') {
+        csv_file_name = 'Full_period';
+    } else {
+        csv_file_name = 'Unknown';
+    }
+    
+     // **Collect image metadata**
+     
+     //print(compositeCollection,"ImageCollection to list")
+        var imageMetadata = compositeCollection.map(function(image) {
+          return ee.Feature(null, {
+            'image_id': image.id(),
+            'system_start_time': image.get('system:time_start'),
+            'cloud_coverage': image.get('CLOUDY_PIXEL_PERCENTAGE'),
+            'isoWeek_year':image.get('isoWeek_year'),
+            'iso_week':image.get('iso_week'),
+            'quarter':image.get('quarter'),
+            'quarter_year':image.get('quarter_year'),
+            'yearMonth':image.get('yearMonth')
+
+
+
+
+            // 'provider': image.get('SATELLITE'),
+            // 'collection': image.get('SENSOR')
+          });
+        });
+    
+        // **Export image metadata as CSV**
+        Export.table.toDrive({
+          collection: imageMetadata,
+          description: 'ImageList_' + csv_file_name ,
+          fileFormat: 'CSV',
+          folder: 'PINV01_Exports'
+        });
+  },
+  exportReportParameters: function(parameteres_dictionary){
+    
+    var toExportParameters = App.report
+        
+    // Convert to a FeatureCollection with one feature
+    var feature = ee.Feature(null, toExportParameters);
+    var fc = ee.FeatureCollection([feature]);
+        
+    // Export as CSV
+    Export.table.toDrive({
+      collection: fc,
+      description: 'PINV01_528_App_settings',
+      fileFormat: 'CSV',
+      folder:"PINV01_Exports"
+    });
+  },
+
+  // Unified function to call export for reduced and filtered images
+  /*
+  This function requieres the reduced and filtered collections and the region
+  depending on the time agreggation it sets the "prefix" for the file name,
+  then in calls the exportCompositeimage function for exporting the processed stack of images
+  and optionally the exportSpatiallyFilteredImages functioon to export the spatially filtered images
+  */
+  exportAll: function(reducedCollection, filteredCollections, region) {
+    // Sets a description prefix depending of the selected time agreggation
+    var descriptionPrefix;
+    if (App.selectedTimeAggregation === 'ISO Weeks') {
+        descriptionPrefix = 'ISO_week';
+    } else if (App.selectedTimeAggregation === 'Quarterly') {
+        descriptionPrefix = 'Quarter';
+    } else if (App.selectedTimeAggregation === 'Full Period') {
+        descriptionPrefix = 'Period';
+    } else {
+        descriptionPrefix = 'Unknown';
+    }
+    
+     App.exportModule.exportReportImageList(App.Image_Col_to_process);
+     
+     App.exportModule.exportReportParameters(App.report);
+    // Export the reduced collection
+    // This function use the reduced collection of images, the prefix, suffix (for spatially filtered)
+    // region, selected time agreggation and batchSize 
+    App.exportModule.exportCompositeImages(reducedCollection, descriptionPrefix, '', region,App.selectedTimeAggregation,5);
+ 
+    // Export spatially filtered collections if any
+    if (Object.keys(filteredCollections).length > 0) {
+      // filteredCollections, descriptionPrefix, suffix, region, selectedTimeAggregation, batchSize
+      App.exportModule.exportSpatiallyFilteredImages(filteredCollections, descriptionPrefix, '_Filtered', region,App.selectedTimeAggregation,5);
+    }
+  
+    App.ui.forms.updateMessage("Export process started, check the Tasks tab", false);
+  }
+
+
+},
+
+  checkAreaAndDisplayMessage: function (aoi) {
+    var areaHectares = aoi.geometry().area().divide(10000); // Convert m² to hectares
+
+    areaHectares.evaluate(function (area) {
+      if (area > 250000) {
+        App.ui.forms.updateMessage('Error: The area exceeds 250,000 hectares. Current area: ' + area.toFixed(2) + ' ha', true);
+        App.aoi = null;
+      } else {
+        App.ui.forms.updateMessage('Area loaded successfully. Total area: ' + area.toFixed(2) + ' ha', false);
+        App.ui.forms.mainPanel_Map.addLayer(aoi, { color: 'FF0000' }, "AOI", true, 0.5);
+        App.ui.forms.mainPanel_Map.centerObject(aoi);
+      }
+    });
+  },
+  // Function for reporting in the console
+  countIsoWeeks : function(startDate, endDate, imageCollection) {
+    //Sets the report variables to null 
+    App.r_total_iso_weeks_in_range=null;
+    App.r_iso_weeks_with_data=null;
+    App.r_missing_iso_weeks_in_range=null;
+    App.r_count_missing_isoweeks=null;
+    
+    // Parse the date range
+    var start = ee.Date(startDate);
+    var end = ee.Date(endDate);
+  
+    // Calculate the total number of ISO weeks in the date range
+    var totalWeeks = end.difference(start, 'week').floor();
+    
+    // Generate a list of all ISO weeks in the range
+    var allIsoWeeks = ee.List.sequence(0, totalWeeks).map(function(weekOffset) {
+      var weekDate = start.advance(weekOffset, 'week');
+      return App.getIsoWeek(weekDate);
+    }).distinct(); // Ensure unique ISO weeks
+    
+    // Get the ISO weeks with data from the image collection
+    var isoWeeksWithData = imageCollection.aggregate_array('iso_week').distinct().sort();
+  
+    // Find missing ISO weeks (i.e., weeks that have no data)
+    var missingIsoWeeks = allIsoWeeks.removeAll(isoWeeksWithData);
+  
+    // Count the number of missing ISO weeks
+    var missingWeeksCount = missingIsoWeeks.length();
+  
+    
+    
+    App.r_total_iso_weeks_in_range= allIsoWeeks.length();
+    App.r_iso_weeks_with_data=isoWeeksWithData;
+    App.r_missing_iso_weeks_in_range=missingIsoWeeks;
+    App.r_count_missing_isoweeks=missingWeeksCount;
+    
+    // Print the total number of weeks, missing weeks, and count of missing weeks
+    print('Total ISO weeks in range:',App.r_total_iso_weeks_in_range);
+    print('ISO weeks with data:', App.r_iso_weeks_with_data);
+    print('Missing ISO weeks:', App.r_missing_iso_weeks_in_range);
+    print('Total number of missing ISO weeks:', App.r_count_missing_isoweeks);
+  },
+
+  getIsoWeek: function (date) {
+    var jan4 = ee.Date.fromYMD(date.get('year'), 1, 4); // Determines the date of the first week of the year based in ISO 8601
+    var weekOffset = jan4.getRelative('week', 'year'); // Based on the date, retrieves the relative week number of that year for the 04/01
+    // Obtains the relative week of the date, substract the weekOffset and adds 1 because of the 0 base of the earth engine function 
+    var isoWeek = ee.Number(date.getRelative('week', 'year')).subtract(weekOffset).add(1); 
+    return isoWeek;
+  },
+  getIsoYear : function(date,isoWeek) {
+   date = ee.Date(date);
+  var year = date.get('year');
+  var week = isoWeek;
+  var month = date.get('month');
+  var day = date.get('day');
+
+  // If it's early January and still part of ISO week 52 or 53, it's part of the previous ISO year
+  var isPreviousYear = week.gte(52).and(month.eq(1));
+
+  // If it's late December and week 1, it's part of the next ISO year
+  var isNextYear = week.eq(1).and(month.eq(12));
+
+  return ee.Number(year)
+    .subtract(ee.Number(isPreviousYear))
+    .add(ee.Number(isNextYear));
+  },
+  getQuarter: function (date) {
+    var month = date.get('month');
+    return ee.Number(month).divide(3).ceil();
+  },
+
+  validateDateRange: function (startDate, endDate, analysisType) {
+  var start = ee.Date(startDate);
+  var end = ee.Date(endDate);
+  var diffMonths = end.difference(start, 'month');
+  print("Period in months: ", diffMonths)
+  var diffWeeks = end.difference(start, 'week');
+
+  if (analysisType === 'Quarterly') {
+    return diffMonths.gte(3);  
+  } else if (analysisType === 'ISO Weeks') {
+    return diffWeeks.gte(1);  
+  } else if (analysisType === 'Full Period') {
+    return ee.Number(1);  // Always valid
+  } else {
+    return ee.Number(0);  // Invalid
+  }
+},
+
+    /**
+   * Masks clouds and cirrus in a Sentinel-2 SR image using the QA60 band.
+   * @param {ee.Image} image The input Sentinel-2 image.
+   * @return {ee.Image} The cloud-masked image, with cloudy pixels being masked out.
+   */
+  cloudMask: function(image) {
+    var qa = image.select('QA60');
+    // Bits 10 and 11 are clouds and cirrus, respectively.
+    var cloudBitMask = 1 << 10;
+    var cirrusBitMask = 1 << 11;
+    // Create a mask where both flags are 0, indicating clear conditions.
+    var mask = qa.bitwiseAnd(cloudBitMask).eq(0)
+        .and(qa.bitwiseAnd(cirrusBitMask).eq(0));
+    // Apply the mask to the image and copy its properties.
+    return image.updateMask(mask).copyProperties(image, image.propertyNames());
+  },
+  /**
+   * Applies the cloud and shadow mask to every image. No gap filling is done here:
+   * masked pixels stay masked so that the temporal statistics are computed only
+   * from valid (cloud/shadow-free) observations.
+   * @param {ee.ImageCollection} imageCollection Collection joined with 'cloud_prob'.
+   * @return {ee.ImageCollection} Masked collection with 'cloud_mask' and 'shadow_mask' bands.
+   */
+  applyCloudMask: function(imageCollection) {
+    var maskFunction = App.selectedCollection === 'Top of Atmosphere (TOA)' ? App.maskCloudsAndShadows_TOA : App.maskCloudsAndShadows;
+    return imageCollection.map(maskFunction);
+  },
+
+  /**
+   * Combined reducer: mean, median, min, max and standard deviation.
+   * Output bands are named <band>_mean, <band>_median, <band>_min, <band>_max, <band>_stdDev.
+   */
+  statsReducer: function() {
+    return ee.Reducer.mean()
+      .combine({reducer2: ee.Reducer.median(), sharedInputs: true})
+      .combine({reducer2: ee.Reducer.min(), sharedInputs: true})
+      .combine({reducer2: ee.Reducer.max(), sharedInputs: true})
+      .combine({reducer2: ee.Reducer.stdDev(), sharedInputs: true});
+  },
+
+  /**
+   * Computes the temporal statistics of one temporal unit (quarter, ISO week or full period).
+   *  1. Statistics are computed ONLY from valid (cloud/shadow-free) observations, so masked
+   *     pixels are never replaced by a repeated median before computing mean/stdDev.
+   *  2. Pixels with NO valid observation in the unit receive the same statistics computed
+   *     from the (also masked) reference collection, and are flagged in the 'filled_mask' band.
+   * @param {ee.ImageCollection} unitCollection Masked images of the temporal unit (with indices).
+   * @param {ee.ImageCollection} fillerCollection Masked reference images (with indices).
+   * @return {ee.Image} Statistics + cloud_mask_summary, shadow_mask_summary, pixel_count, filled_mask.
+   */
+  computeUnitStatistics: function(unitCollection, fillerCollection) {
+    var statBands = App.available_variables.bands.concat(App.available_variables.indexes);
+    var reducer = App.statsReducer();
+
+    var unitStats = unitCollection.select(statBands).reduce(reducer).toFloat();
+    var fillerStats = fillerCollection.select(statBands).reduce(reducer).toFloat();
+
+    // Number of valid observations per pixel (0 where every image was masked)
+    var validCount = unitCollection.select('B4').count().unmask(0);
+
+    // QA: 1 = pixel without valid observations, filled from the reference collection
+    var filledMask = validCount.eq(0).and(fillerStats.select(0).mask().gt(0))
+      .rename('filled_mask').toFloat();
+
+    // Fill only the pixels that have no statistics (no valid observation in the unit)
+    var stats = unitStats.unmask(fillerStats, false);
+
+    var cloudMaskSummary = unitCollection.select('cloud_mask').reduce(ee.Reducer.sum())
+      .rename('cloud_mask_summary').toFloat();
+    var shadowMaskSummary = unitCollection.select('shadow_mask').reduce(ee.Reducer.sum())
+      .rename('shadow_mask_summary').toFloat();
+
+    return stats
+      .addBands(cloudMaskSummary)
+      .addBands(shadowMaskSummary)
+      .addBands(validCount.rename('pixel_count').toFloat())
+      .addBands(filledMask);
+  },
+
+  //Combines two image collectios by a common id  
+  indexJoin: function(collectionA, collectionB, propertyName) {
+    var joined = ee.ImageCollection(ee.Join.saveFirst(propertyName).apply({
+      primary: collectionA,
+      secondary: collectionB,
+      condition: ee.Filter.equals({
+        leftField: 'system:index',
+        rightField: 'system:index'
+      })
+    }));
+    // Map over the joined collection to simplify the structure.
+    return joined.map(function(image) {
+      var secondaryImage = ee.Image(image.get(propertyName));
+      // Add the secondary image as a property for easy access.
+      return image.set(propertyName, secondaryImage);
+    });
+  },
+  /**
+   * Masks clouds and shadows using S2 cloud probability and SCL.
+   */
+  maskCloudsAndShadows: function(image) {
+    
+    // Get the cloud probability and the scene classification (SCL)
+    var cloudProb = ee.Image(image.get('cloud_prob')).select('probability');
+    var scl = image.select('SCL');
+  
+    // Condition for valid cloud and shadow classes in the SCL
+    var validCloudSCL = scl.eq(8).or(scl.eq(9)).or(scl.eq(10));
+    var cloudShadowsSCL = scl.eq(3);
+  
+    // Create and dilate the cloud mask using the UI threshold
+    var cloudMask = cloudProb.gt(App.clouds_shadows_params.CLOUD_PROB_THRESHOLD).or(validCloudSCL);
+    var cloudMaskDilated = cloudMask.focal_max(1);
+  
+    // Exclude water from shadow masking
+    var notWater = scl.neq(6);
+  
+    // Project cloud shadows
+    var azimuth = ee.Number(image.get('MEAN_SOLAR_AZIMUTH_ANGLE'));
+
+    var shadowAzimuth = azimuth.subtract(90);
+    
+    var shadowProjection = cloudMaskDilated
+      .directionalDistanceTransform(shadowAzimuth, App.clouds_shadows_params.CLOUD_PROJECTION_DIST)
+      .reproject({crs: image.select('B8').projection(), scale: 10})
+      .select('distance');
+  
+    // Identify dark pixels (shadows), avoiding water
+    var darkPixels = image.select('B8').lt(App.clouds_shadows_params.NIR_DARK_THRESHOLD).and(notWater);
+    var ndvi = image.normalizedDifference(['B8', 'B4']);
+
+    var shadowMask = shadowProjection.mask().and(darkPixels).and(ndvi.lt(0.4))
+    shadowMask = shadowMask.or(cloudShadowsSCL)
+    // Combine the cloud and shadow masks
+    var combinedMask = cloudMaskDilated.or(shadowMask)
+  
+    // Create binary bands for diagnostics or later use
+    var final_cloud_mask = cloudMaskDilated.rename('cloud_mask').uint8();
+    var final_shadow_mask = shadowMask.rename('shadow_mask').uint8();
+  
+    // Apply the (inverted) mask to the image and add the mask bands
+    return image.updateMask(combinedMask.not())
+      .addBands(final_cloud_mask)
+      .addBands(final_shadow_mask)
+      .copyProperties(image, image.propertyNames());
+  },
+  
+  maskCloudsAndShadows_TOA: function(image) {
+    // 1. Cloud probability
+    var cloudProb = ee.Image(image.get('cloud_prob')).select('probability');
+    
+    // Clouds based PURELY on the probability threshold (no SCL)
+    var cloudMask = cloudProb.gt(App.clouds_shadows_params.CLOUD_PROB_THRESHOLD);
+    var cloudMaskDilated = cloudMask.focal_max(1);
+  
+    // 2. Exclude water using NDWI instead of SCL (to avoid masking water as shadow)
+    var ndwi = image.normalizedDifference(['B3', 'B8']);
+    var notWater = ndwi.lt(0.1); 
+  
+    // 3. Project shadows
+    var azimuth = ee.Number(image.get('MEAN_SOLAR_AZIMUTH_ANGLE'));
+    var shadowAzimuth = azimuth.subtract(90);
+    
+    var shadowProjection = cloudMaskDilated
+      .directionalDistanceTransform(shadowAzimuth, App.clouds_shadows_params.CLOUD_PROJECTION_DIST)
+      .reproject({crs: image.select('B8').projection(), scale: 10})
+      .select('distance');
+  
+    // 4. Identify dark pixels (shadows) avoiding water
+    var darkPixels = image.select('B8').lt(App.clouds_shadows_params.NIR_DARK_THRESHOLD).and(notWater);
+    var ndvi = image.normalizedDifference(['B8', 'B4']);
+    
+    var shadowMask = shadowProjection.mask().and(darkPixels).and(ndvi.lt(0.4));
+    
+    // 5. Combined mask
+    var combinedMask = cloudMaskDilated.or(shadowMask);
+  
+    // Binary bands
+    var final_cloud_mask = cloudMaskDilated.rename('cloud_mask').uint8();
+    var final_shadow_mask = shadowMask.rename('shadow_mask').uint8();
+  
+    return image.updateMask(combinedMask.not())
+      .addBands(final_cloud_mask)
+      .addBands(final_shadow_mask)
+      .copyProperties(image, image.propertyNames());
+  },
+
+  addIndices: function (image) {
+  var ndvi = image.normalizedDifference(['B8', 'B4']).rename('NDVI').toFloat();
+  var ndbi = image.normalizedDifference(['B11', 'B8']).rename('NDBI').toFloat();
+  var savi = image.expression(
+    '((NIR - RED) / (NIR + RED + L)) * (1 + L)', {
+      'NIR': image.select('B8'),
+      'RED': image.select('B4'),
+      'L': 0.5
+    }
+  ).rename('SAVI').toFloat();
+  var ndwi = image.normalizedDifference(['B3', 'B8']).rename('NDWI').toFloat();
+
+  return image.addBands(ndvi)
+              .addBands(ndbi)
+              .addBands(savi)
+              .addBands(ndwi);
+},
+
+  addQuarterAndIsoWeek: function (image) {
+    //Adds date, iso_week, 
+    var date = image.date();
+    var yearMonth = date.format('YYYY-MM');
+    var year = date.format('YYYY');
+    var quarter = App.getQuarter(date);
+    var isoWeek = App.getIsoWeek(date);
+    var iso_year = App.getIsoYear(date,isoWeek)
+    var isoWeek_year =  iso_year.format('%04d').cat('_').cat(isoWeek.format('%02d')); // YYYY_WW format
+    var quarter_year =  year.cat('_').cat(quarter.format('%d')); // YYYY-Q format
+
+
+    return image.set('quarter', quarter)
+              .set('iso_week', isoWeek)
+              .set('yearMonth', yearMonth)
+              .set('isoWeek_year', isoWeek_year)
+               .set('quarter_year', quarter_year)
+              .copyProperties(image, image.propertyNames());
+  },
+
+  applySpatialFilter: function (collection, filterType) {
+    var filterSize = App.filterOptions.filterSize;
+
+    if (filterType === 'mean') {
+      return collection.map(function (image) {
+        return image.focal_mean(filterSize, 'square', 'pixels').copyProperties(image);
+      });
+    } else if (filterType === 'median') {
+      return collection.map(function (image) {
+        return image.focal_median(filterSize, 'square', 'pixels').copyProperties(image);
+      });
+    } else if (filterType === 'majority') {
+      return collection.map(function (image) {
+        return image.focal_mode(filterSize, 'square', 'pixels').copyProperties(image);
+      });
+    }
+  },
+  
+  
+  // This function computes the basic statistics of the collection for each quarter
+    // Here it is important to have in mind that, when multiple years, the function could produce one image per quarter instead  
+  // of one image per quarter and year. So we should add a year property for the filter
+  getQuarterlyStatistics: function (quarter_year, collection, fillerCollection) {
+
+    var quarterCollection = collection.filter(ee.Filter.eq('quarter_year', quarter_year));
+    var quarterFiller = fillerCollection.filter(ee.Filter.eq('quarter_year', quarter_year));
+    var imageCount = quarterCollection.size();
+    var startDate = ee.Date(quarterCollection.first().get('system:time_start'));
+    var endDate = ee.Date(quarterCollection.sort('system:time_start', false).first().get('system:time_start'));
+    var quarter = quarterCollection.first().get('quarter');
+
+    return App.computeUnitStatistics(quarterCollection, quarterFiller)
+      .set('quarter', quarter)
+      .set('quarter_year', quarter_year)
+      .set('start_date', startDate.format('YYYY-MM-dd'))
+      .set('end_date', endDate.format('YYYY-MM-dd'))
+      .set('image_count', imageCount)
+      .set('system:time_start', startDate.millis());
+  },
+
+  // This function computes the basic statistics of the collection for each ISO week
+  // Here it is important to have in mind that, when multiple years, the function could produce one image per week instead  
+  // of one image per week and year. So we should add a year property for the filter
+  getWeeklyStatistics: function (isoWeekYear, collection, fillerCollection) {
+      var weekCollection = collection.filter(ee.Filter.eq('isoWeek_year', isoWeekYear));
+      var imageCount = weekCollection.size();
+      var startDate = ee.Date(weekCollection.first().get('system:time_start'));
+      var endDate = ee.Date(weekCollection.sort('system:time_start', false).first().get('system:time_start'));
+
+      // ISO week number (e.g. 23) taken from the text '2021_23'
+      var isoWeek = ee.Number.parse(ee.String(isoWeekYear).slice(5));
+
+      // Reference for pixels without valid observations: the quarter the week belongs to
+      var weekFiller = fillerCollection.filter(ee.Filter.eq('quarter_year', weekCollection.first().get('quarter_year')));
+
+      return App.computeUnitStatistics(weekCollection, weekFiller)
+          .set('iso_week', isoWeek)
+          .set('isoWeek_year', isoWeekYear)
+          .set('start_date', startDate.format('YYYY-MM-dd'))
+          .set('end_date', endDate.format('YYYY-MM-dd'))
+          .set('image_count', imageCount)
+          .set('system:time_start', startDate.millis());
+  },
+
+
+  // This function determines which period was selected, calls the corresponding functions
+  // and stores the processed data in the corresponding collections
+  applyTimeAnalysis: function (imageCollection, fillerCollection) {
+        //Two collections are generated, filteredCollection 
+        var filteredCollections = {}; // Initialize an empty object
+        var processedCollection; // 
+      
+        if (App.selectedTimeAggregation === 'Quarterly') {
+          // Things to inform from here...
+          
+          // List of images, acquisition dates, cc, asset id, quarter, iso week,grid name
+          
+          // How many quarters we have in the time period
+          // How many images in total
+          // How many images per quarter
+          // How many images per month
+          
+          
+          // Process quarterly
+          // This adds the indexes as bands, and quarter and corresponding isoweek to each image
+          var quarterlyCollection = imageCollection
+          
+          // Create a collection of images per quarter
+          
+          quarterlyCollection = quarterlyCollection.map(App.addIndices)
+          
+          print(quarterlyCollection,"Quarterly col")
+          
+          // a year identifier should be added here
+
+          var uniqueQuarters = quarterlyCollection.aggregate_array('quarter_year').distinct().sort();
+
+          // produces a list with as much as images as quarters
+          var quarterlyImages = uniqueQuarters.map(function (quarter) {
+            // Filters the collection per quarter and returns as much images as quarters were provided
+            return App.getQuarterlyStatistics(quarter, quarterlyCollection, fillerCollection);
+          });
+          // print(quarterlyImages,"quarters")
+      
+          var quarterlyStatsCollection = ee.ImageCollection(quarterlyImages);
+      
+          // Apply spatial filters when selected
+          if (App.filterOptions.mean) {
+            filteredCollections.mean = App.applySpatialFilter(quarterlyStatsCollection, 'mean');
+          }
+          if (App.filterOptions.median) {
+            filteredCollections.median = App.applySpatialFilter(quarterlyStatsCollection, 'median');
+          }
+          if (App.filterOptions.majority) {
+            filteredCollections.majority = App.applySpatialFilter(quarterlyStatsCollection, 'majority');
+          }
+          // Print the quarterly collection images to the console
+          // Store in the processed collections variable outside the Quarterly IF
+          processedCollection = quarterlyStatsCollection;
+      
+        } else if (App.selectedTimeAggregation === 'ISO Weeks') {
+          // Process weekly
+          var isoWeekCollection = imageCollection.map(App.addIndices).map(App.addQuarterAndIsoWeek);
+          var uniqueIsoWeeks = isoWeekCollection.aggregate_array('isoWeek_year').distinct().sort();
+      
+          var weeklyImages = uniqueIsoWeeks.map(function (isoWeekYear) {
+            return App.getWeeklyStatistics(isoWeekYear, isoWeekCollection, fillerCollection);
+          });
+      
+          var weeklyStatsCollection = ee.ImageCollection(weeklyImages);
+      
+          // Apply spatial filters
+          if (App.filterOptions.mean) {
+            filteredCollections.mean = App.applySpatialFilter(weeklyStatsCollection, 'mean');
+          }
+          if (App.filterOptions.median) {
+            filteredCollections.median = App.applySpatialFilter(weeklyStatsCollection, 'median');
+          }
+          if (App.filterOptions.majority) {
+            filteredCollections.majority = App.applySpatialFilter(weeklyStatsCollection, 'majority');
+          }
+      
+          print('Weekly statistics collection:', weeklyStatsCollection);
+          processedCollection = weeklyStatsCollection;
+          
+          
+      } else if (App.selectedTimeAggregation === 'Full Period') {
+
+        // Apply indices to the images
+        var periodCollection = imageCollection.map(App.addIndices);
+
+        var imageCount = periodCollection.size();
+        var startDate = ee.Date(periodCollection.first().get('system:time_start'));
+        var endDate = ee.Date(periodCollection.sort('system:time_start', false).first().get('system:time_start'));
+
+        // Statistics from valid observations; reference = full years of the period
+        var combinedImage = App.computeUnitStatistics(periodCollection, fillerCollection)
+                                    .set('start_date', startDate.format('YYYY-MM-dd'))
+                                    .set('end_date', endDate.format('YYYY-MM-dd'))
+                                    .set('image_count', imageCount)
+                                    .set('system:time_start', startDate.millis());
+
+        var periodStatsCollection = ee.ImageCollection([combinedImage]);
+    
+        // Apply spatial filters if any
+        if (App.filterOptions.mean) {
+            filteredCollections.mean = App.applySpatialFilter(periodStatsCollection, 'mean');
+            print('Filtered collection (Mean):', filteredCollections.mean);
+        }
+        if (App.filterOptions.median) {
+            filteredCollections.median = App.applySpatialFilter(periodStatsCollection, 'median');
+            print('Filtered collection (Median):', filteredCollections.median);
+        }
+        if (App.filterOptions.majority) {
+            filteredCollections.majority = App.applySpatialFilter(periodStatsCollection, 'majority');
+            print('Filtered collection (Majority):', filteredCollections.majority);
+        }
+    
+        print('Full period statistics collection:', periodStatsCollection);
+        processedCollection = periodStatsCollection;
+    
+      } else {
+        App.ui.forms.updateMessage('Please select a valid analysis type.', true);
+      }
+      // Store the processed collections
+      App.processedCollection = processedCollection;
+      App.filteredCollections = filteredCollections;
+},
+    /**
+   * Pulls every image in an ee.ImageCollection to the client
+   * and adds it to the map with simple RGB viz.
+   */
+  displayMedianComposites: function(collection) {
+    App.ui.forms.mainPanel_Map.layers().reset();
+
+    if (App.aoi) {
+        App.ui.forms.mainPanel_Map.addLayer(App.aoi, { color: 'FF0000' }, "AOI", true, 0.5);
+    }
+
+    // Convert to a list only to get the IDs and properties
+    collection.toList(collection.size()).evaluate(function(imageList) {
+        if (!imageList || imageList.length === 0) {
+            App.ui.forms.updateMessage("No images to display.", true);
+            return;
+        }
+
+        imageList.forEach(function(imageData) {
+            var props = imageData.properties;
+            // Retrieve the image **directly from the original collection using its ID**
+            var image = collection.filter(ee.Filter.eq('system:index', imageData.properties['system:index'])).first();
+            // Build the layer name
+            var name;
+            if (App.selectedTimeAggregation === 'Quarterly') {
+                var parts = props.quarter_year.split('_');
+                name = 'Median_Q' + parts[1] + '_' + parts[0];
+            } else if (App.selectedTimeAggregation === 'ISO Weeks') {
+                var parts = props.isoWeek_year.split('_');
+                name = 'Median_W' + parts[1] + '_' + parts[0];
+            } else if (App.selectedTimeAggregation === 'Full Period') {
+                name = 'Median_FP' + props.start_date + '_to_' + props.end_date;
+            } else {
+                name = 'Median_' + props['system:index'];
+            }
+
+            var viz = { min: 0, max: 0.3 };
+            var rgbImage = image.select(['B4_median', 'B3_median', 'B2_median']);
+            App.ui.forms.mainPanel_Map.addLayer(rgbImage, viz, name);
+        });
+
+        App.ui.forms.mainPanel_Map.centerObject(App.aoi);
+    });
+  },
+  
+  // Populate the vars panel
+  
+  populate_panel: function (checkboxPanel, listCheck, objectforStoring) {
+    // Clear any existing widgets
+    checkboxPanel.clear();
+
+    listCheck.forEach(function (varName) {
+        // Create the checkbox
+        var checkbox = ui.Checkbox(varName, true);
+
+        //  tell the checkbox to run your update function when clicked 
+        checkbox.onChange(App.updateSelectedVarsList);
+
+        // Store the checkbox widget itself
+        objectforStoring.push(checkbox);
+
+        // Add the checkbox to the panel
+        checkboxPanel.add(checkbox);
+    });
+    
+    App.updateSelectedVarsList(); 
+
+  },
+  
+  updateSelectedVarsList: function() {
+    // Start with an empty list each time
+    var selectedNames = [];
+
+    // Loop through the array of checkbox WIDGETS
+    App.selected_vars.forEach(function(checkbox) {
+        // If a checkbox is checked, add its name (the label) to the list
+        if (checkbox.getValue()) {
+            selectedNames.push(checkbox.getLabel());
+        }
+    });
+
+    // Update the app's state with the fresh list of names
+    App.selectedVars = selectedNames;
+
+    
+  },
+  /**
+  * Creates a list of derived band names from selected base variables.
+  * For each base variable, it appends statistical suffixes (_mean, _median, etc.).
+  * @param {Array<string>} selectedBaseVars A list of base variable names like ['B4', 'NDVI'].
+  *  @returns {ee.List} A server-side list of derived band names for use with .select().
+  */
+  getDerivedBandNames: function (selectedBaseVars) {
+    var derivedNames = []; // Standard JavaScript array
+    var stats = ['_mean', '_median', '_min', '_max', '_stdDev'];
+  
+    selectedBaseVars.forEach(function(baseVar) {
+      stats.forEach(function(stat) {
+        // Simple, instant string concatenation in the browser
+        derivedNames.push(baseVar + stat);
+      });
+    });
+    print(derivedNames,"Variables to download")
+    return derivedNames; // Returns ['NDVI_mean', 'NDVI_median', ...]
+},
+
+  createFullYearCollection: function(startDate, endDate, aoi, cloudCoverValue,collectionName) {
+  // 1. Convert the input dates to ee.Date objects and get the years.
+  var start = ee.Date(startDate);
+  var end = ee.Date(endDate);
+  var startYear = start.get('year');
+  var endYear = end.get('year');
+
+  // 2. Create a list of integers for each year in the range.
+  var years = ee.List.sequence(startYear, endYear);
+
+  // 3. Iterate over the list of years to build the final collection.
+  //    .iterate() is used because it is the efficient way in GEE to combine
+  //    multiple collections into one on the server side.
+  
+  // An empty collection is defined as the starting point for the iteration.
+  var initialCollection = ee.ImageCollection([]);
+
+  // The function that runs for each year in the list.
+  var accumulate = function(year, collection) {
+    // Convert the inputs to the correct GEE types.
+    var currentCollection = ee.ImageCollection(collection);
+    var currentYear = ee.Number(year);
+    
+    // Define the date range for the current full year.
+    var yearStartDate = ee.Date.fromYMD(currentYear, 1, 1);
+    var yearEndDate = ee.Date.fromYMD(currentYear.add(1), 1, 1); // filterDate end is exclusive
+
+    // Filter the Sentinel-2 collection for the current full year.
+    var yearlyCollection = ee.ImageCollection(collectionName)
+      .filterBounds(aoi)
+      .filterDate(yearStartDate, yearEndDate)
+      .filter(ee.Filter.lte('CLOUDY_PIXEL_PERCENTAGE', cloudCoverValue));
+      
+    // Merge the accumulated collection with the current year's.
+    return currentCollection.merge(yearlyCollection);
+  };
+
+  // 4. Run the iteration and convert the final result to an ImageCollection.
+  var mergedCollection = ee.ImageCollection(years.iterate(accumulate, initialCollection));
+
+  return mergedCollection;
+},
+  //getDerivedBandName_serverside: function(selectedBaseVars) {
+  //  var derivedNames = ee.List([]); // Start with an empty server-side list
+  //  var stats = ['_mean', '_median', '_min', '_max', '_stdDev'];
+    
+  //  // Ensure selectedBaseVars is a client-side array before iterating
+  //  if (!Array.isArray(selectedBaseVars)) {
+  //    print('Error: Input to getDerivedBandNames is not an array.');
+  //    return ee.List([]); // Return empty to prevent errors
+  //  }
+
+  //  selectedBaseVars.forEach(function(baseVar) {
+  //    stats.forEach(function(stat) {
+  //      // Add the new derived name to the server-side list
+  //      derivedNames = derivedNames.add(ee.String(baseVar).cat(stat));
+  //    });
+      
+  //  });
+    
+  //  return derivedNames;
+  //},
+
+  ui: {
+    init: function () {
+      this.forms.init();
+    },
+    clear: function () {
+      Map.clear();
+    },
+    forms: {
+      init: function () {
+        
+        this.subpanel_AOI.add(this.cBox_draw);
+        this.subpanel_AOI.add(this.cBox_AssetId);
+        this.subpanel_Parameters.add(this.label_aoi);
+        this.subpanel_Parameters.add(this.subpanel_AOI);
+        this.subpanel_Parameters.add(this.label_propertyID);
+        this.subpanel_Parameters.add(this.textBox_propertyAssetID);
+        this.subpanel_Parameters.add(this.button_uploadBoundary);
+        var varlist = App.available_variables.bands.concat(App.available_variables.indexes);
+        App.populate_panel(this.available_vars_panel,varlist,App.selected_vars );
+        this.messagePanel.add(this.messageLabel);
+        this.controlPanel.add(this.label_ToolTitle);
+        this.controlPanel.add(this.subpanel_Parameters);
+        this.controlPanel.add(this.label_Period_start);
+        this.controlPanel.add(this.textBox_Period_start);
+        this.controlPanel.add(this.label_Period_end);
+        this.controlPanel.add(this.textBox_Period_end);
+        this.controlPanel.add(this.label_collection);
+        this.controlPanel.add(this.select_collection);
+        this.controlPanel.add(this.label_cloudCover);
+        this.controlPanel.add(this.slider_cloudCover);
+        // Now editing
+        this.controlPanel.add(this.checkbox_advancedMasking);
+        this.controlPanel.add(this.panel_advancedMasking);
+
+         
+         
+        this.controlPanel.add(this.label_timeAggregation);
+        this.controlPanel.add(this.select_timeAggregation);
+        this.controlPanel.add(this.label_available_vars);
+        this.controlPanel.add(this.available_vars_panel);
+        
+        
+
+
+        this.controlPanel.add(this.label_spatialFilters);
+        this.controlPanel.add(this.checkbox_mean);
+        this.controlPanel.add(this.checkbox_median);
+        this.controlPanel.add(this.checkbox_majority);
+        this.controlPanel.add(this.label_spatialFilterSize);
+        this.controlPanel.add(this.slider_filterSize);
+        this.controlPanel.add(this.button_generate);
+        this.controlPanel.add(this.button_download);
+        this.controlPanel.add(this.link_documentation);
+        this.mainPanel_Map.add(this.messagePanel);
+        ui.root.add(this.mainPanel_Map);
+        ui.root.add(this.controlPanel);
+      },
+      label_collection: ui.Label({value:'Sentinel-2 collection', style:{'fontWeight': 'bold'}}),
+      select_collection: ui.Select({
+        items: ['Surface Reflectance (SR)', 'Top of Atmosphere (TOA)'],
+        value: 'Surface Reflectance (SR)',
+        onChange: function (selected) {
+          App.selectedCollection = selected;
+        }
+      }),
+      controlPanel: ui.Panel({
+        style: {
+          position: 'top-right',
+          width: '350px'        }
+      }),
+      mainPanel_Map: ui.Map({
+        style: {
+          position: 'top-left'
+        }
+      }),
+      messagePanel: ui.Panel({
+        style: {
+          height: '200px',
+          width: '300px',
+          padding: '8px',
+          position: 'bottom-left',
+          backgroundColor: 'rgba(255, 255, 255, 0.6)'
+        }
+      }),
+      messageLabel: ui.Label({
+        value: 'System messages',
+        style: { color: 'black' }
+      }),
+      updateMessage: function (message, isError) {
+        var color = isError ? 'red' : 'green';
+        App.ui.forms.messageLabel.setValue(message);
+        App.ui.forms.messageLabel.style().set({ color: color });
+      },
+      label_ToolTitle: ui.Label({
+        value: 'Sen2ARD',
+        style: { fontSize: '25px', color: '#8b8b8b',textAlign: 'center'}
+      }),
+      label_aoi: ui.Label({
+        value: 'Area of interest',
+        style: {  fontWeight: 'bold' }
+      }),
+      subpanel_Parameters: ui.Panel({
+        layout: ui.Panel.Layout.flow('vertical'),
+        style: { stretch: 'vertical', width: '350px' }
+      }),
+      subpanel_AOI: ui.Panel({
+        layout: ui.Panel.Layout.flow('horizontal'),
+        style: { height: '50px' }
+      }),
+      cBox_draw: ui.Checkbox({
+        'label': 'Draw on the map',
+        'value' : false,
+        'onChange':function(){
+          App.ui.forms.cBox_AssetId.setValue(false)
+          if (App.ui.forms.cBox_draw.getValue()) {
+            // If the checkbox is checked, activate drawing tools
+            App.ui.forms.mainPanel_Map.drawingTools().setShown(true);
+            App.ui.forms.mainPanel_Map.drawingTools().setDrawModes(['polygon']);
+            // Create a function to handle the drawing complete event
+            var dummyGeometry = ui.Map.GeometryLayer({geometries: null, name: 'AOI', color: '23cba7'});
+            App.ui.forms.mainPanel_Map.drawingTools().layers().add(dummyGeometry);
+            App.ui.forms.mainPanel_Map.drawingTools().onDraw(function(geometry) {
+
+            App.aoi_drawn = ee.FeatureCollection(geometry);
+            
+          });
+          } else {
+            // If the checkbox is unchecked, deactivate drawing tools
+            App.ui.forms.mainPanel_Map.drawingTools().setShown(false);
+  
+            App.ui.forms.mainPanel_Map.drawingTools().stop();
+            // Remove the drawn shape from the map
+            // App.ui.forms.panel_leftMap.layers().get(0).remove();
+            print(App.ui.forms.mainPanel_Map.layers().get(0))
+          }
+
+        }
+      }),
+      cBox_AssetId: ui.Checkbox({
+        label: 'Specify asset ID',
+        value: true,
+        onChange: function () {
+          App.ui.forms.cBox_draw.setValue(false);
+        }
+      }),
+      label_propertyID: ui.Label({value:'Specify the area of interest ID (asset)', style:{'fontWeight': 'bold'}}),
+      textBox_propertyAssetID: ui.Textbox({
+        placeholder: 'Specify table ID',
+        value: 'projects/ee-lc-monitoring/assets/tpd_area',
+        style:{'width':'320px'}
+      }),
+      button_uploadBoundary: ui.Button("Load boundaries", function () {
+        // Remove the aoi
+        tools.removeLayer(App.ui.forms.mainPanel_Map, "AOI");
+
+        if (App.ui.forms.cBox_draw.getValue()) {
+          if (App.aoi_drawn === null) {
+            App.ui.forms.updateMessage("The area of interest has not been defined. Define it and load again", true);
+          } else {
+            App.aoi = App.aoi_drawn;
+            App.checkAreaAndDisplayMessage(App.aoi);
+          }
+        } else {
+          if (App.ui.forms.cBox_AssetId.getValue()) {
+            if (App.ui.forms.textBox_propertyAssetID.getValue() === '') {
+              App.ui.forms.updateMessage("Table ID not specified, please specify the ID", true);
+            } else {
+              App.aoi = ee.FeatureCollection(App.ui.forms.textBox_propertyAssetID.getValue());
+              App.checkAreaAndDisplayMessage(App.aoi);
+            }
+          } else {
+            App.ui.forms.updateMessage("Select the method to define the AOI", true);
+          }
+        }
+      }),
+      label_Period_start: ui.Label({value:'Period start date (YYYY-MM-DD)',style:{'fontWeight': 'bold'}}),
+      label_Period_end: ui.Label({value:'Period end date (YYYY-MM-DD)',style:{'fontWeight': 'bold'}}),
+      textBox_Period_start: ui.Textbox({
+        placeholder: 'yyyy-mm-dd',
+        value: '2021-01-01',
+        style: { fontSize: '12px', textAlign: 'left', width: '100px' }
+      }),
+      textBox_Period_end: ui.Textbox({
+        placeholder: 'yyyy-mm-dd',
+        value: '2021-06-30',
+        style: {  fontSize: '12px', textAlign: 'left', width: '100px' }
+      }),
+      label_cloudCover: ui.Label({value:'Maximum cloud percentage',style:{'fontWeight': 'bold'}}),
+      slider_cloudCover: ui.Slider({
+        min: 0,
+        max: 100,
+        value: 1,
+        step: 1,
+        style: { width: '200px' }
+      }),
+      label_timeAggregation: ui.Label({value:'Temporal aggregation',style:{'fontWeight': 'bold'}}),
+      
+      select_timeAggregation: ui.Select({
+      items: ['Quarterly', 'ISO Weeks', 'Full Period'], // Added 'Full Period'
+      placeholder: 'Select an analysis type',
+      onChange: function (selected) {
+        App.selectedTimeAggregation = selected;
+        }
+      }),
+      
+      label_available_vars: ui.Label({value:'Variables',style:{'fontWeight': 'bold'}}),
+      available_vars_panel:ui.Panel({
+          'layout': ui.Panel.Layout.flow('horizontal'),
+          
+          'style': {
+              
+              'stretch': 'horizontal',
+               'shown':true,
+              // 'backgroundColor': '#cccccc',
+          },
+      }),
+      
+       
+      label_spatialFilters: ui.Label({value:'Spatial filters (optional)',style:{'fontWeight': 'bold'}}),
+      checkbox_mean: ui.Checkbox({
+        label: 'Apply mean',
+        value: false,
+        onChange: function (value) {
+          App.filterOptions.mean = value;
+        }
+      }),
+      checkbox_median: ui.Checkbox({
+        label: 'Apply median',
+        value: false,
+        onChange: function (value) {
+          App.filterOptions.median = value;
+        }
+      }),
+      checkbox_majority: ui.Checkbox({
+        label: 'Apply majority',
+        value: false,
+        onChange: function (value) {
+          App.filterOptions.majority = value;
+        }
+      }),
+      label_spatialFilterSize: ui.Label({value:'Spatial filter size',style:{'fontWeight': 'bold'}}),
+      slider_filterSize: ui.Slider({
+        min: 3,
+        max: 10,
+        value: 3,
+        step: 1,
+        style: { width: '200px' },
+        onChange: function (size) {
+          App.filterOptions.filterSize = size;
+        }
+      }),
+      button_generate: ui.Button({
+        label: 'Generate',
+        style:{width:'150px'},
+        onClick: function () {
+          
+        print('////// ----  Processing ---- ///// ');
+
+          // This values are 
+          var startDate = App.ui.forms.textBox_Period_start.getValue();
+          var endDate = App.ui.forms.textBox_Period_end.getValue();
+          var cloudCoverValue = App.ui.forms.slider_cloudCover.getValue();
+          var analysisType = App.selectedTimeAggregation;
+           
+          App.report.start_date = startDate;
+          App.report.end_date = endDate;
+          App.report.cloud_cover_perc = cloudCoverValue;
+          App.report.analysisType = analysisType;
+         
+ 
+      // print("Parameters:",App.report)
+      // Optional: Print to the console to see the live result
+      print('Selected Variables:', App.selectedVars);
+      //---------------------------------------------------------------------------------------------------    
+      //------------------------------------------------------Validation----------------------------------- 
+      //--------------------------------------------------------------------------------------------------- 
+      
+          if (!startDate || !endDate) {
+            App.ui.forms.updateMessage("Please specify both the start and end dates of the period.", true);
+            return;
+          }
+      
+          if (!analysisType) {
+            App.ui.forms.updateMessage("Please select an analysis type.", true);
+            return;
+          }
+      
+          var isValidRange = App.validateDateRange(startDate, endDate, analysisType);
+          isValidRange.evaluate(function (isValid) {
+            if (!isValid) {
+              if (analysisType === 'Quarterly') {
+                App.ui.forms.updateMessage("The date range must cover at least 3 months for quarterly analysis.", true);
+              } else if (analysisType === 'ISO Weeks') {
+                App.ui.forms.updateMessage("The date range must cover at least 1 week for ISO week analysis.", true);
+              }
+              return;
+            }
+      
+            App.ui.forms.updateMessage("Starting analysis...", false);
+            
+            //---------------------------------------------------------------------------------------------------    
+            //--------------------------------------------Processing---------------------------------------------    
+            //---------------------------------------------------------------------------------------------------  
+            
+            // 0. Determine which collection to use
+            var baseCollectionName = App.selectedCollection === 'Top of Atmosphere (TOA)' ? "COPERNICUS/S2" : "COPERNICUS/S2_SR_HARMONIZED";
+
+            // 1. Load the main S2 collection
+            var s2Collection = ee.ImageCollection(baseCollectionName)
+              .filterDate(startDate, endDate)
+              .filterBounds(App.aoi)
+              .filter(ee.Filter.lte('CLOUDY_PIXEL_PERCENTAGE', cloudCoverValue));
+              
+            // 2. Load the cloud probability collection (applies to both!)
+            var s2CloudProbCollection = ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
+              .filterDate(startDate, endDate)
+              .filterBounds(App.aoi);
+              
+            // 3. Join the collections
+            var joinedCollection = App.indexJoin(s2Collection, s2CloudProbCollection, 'cloud_prob');
+              
+            // 4. Apply pre-processing
+            var preprocessedCollection = joinedCollection
+              .map(App.addQuarterAndIsoWeek)
+              .map(s2_tools.rescaleBands);
+
+            // Reference collection for pixels without valid observations: full years of the
+            // period, joined with cloud probability and masked with the SAME procedure
+            var fillStart = ee.Date.fromYMD(ee.Date(startDate).get('year'), 1, 1);
+            var fillEnd = ee.Date.fromYMD(ee.Number(ee.Date(endDate).get('year')).add(1), 1, 1);
+            var fillCloudProbCollection = ee.ImageCollection('COPERNICUS/S2_CLOUD_PROBABILITY')
+              .filterDate(fillStart, fillEnd)
+              .filterBounds(App.aoi);
+            var fullYearCollection = App.createFullYearCollection(startDate, endDate, App.aoi, cloudCoverValue, baseCollectionName);
+            var CollectionForFilling = App.applyCloudMask(
+                App.indexJoin(fullYearCollection, fillCloudProbCollection, 'cloud_prob')
+                  .map(App.addQuarterAndIsoWeek)
+                  .map(s2_tools.rescaleBands))
+              .map(App.addIndices);
+
+            print("Collection for filling",CollectionForFilling)
+            
+            App.Image_Col_to_process = preprocessedCollection;
+            
+            
+            // Only count ISO weeks if the selected time aggregation is "ISO Weeks"
+            if (analysisType === 'ISO Weeks') {
+              // This is just informative and will produce and store counts about the disponibility of 
+              //iso weeks within the date range
+              App.countIsoWeeks(startDate, endDate, preprocessedCollection);
+            }
+      
+            var count = preprocessedCollection.size();
+             App.report.img_count_total = count
+             App.report.img_count_quarters = preprocessedCollection.aggregate_array('quarter_year').distinct().sort()
+             App.report.img_count_months = preprocessedCollection.aggregate_array('yearMonth').distinct().sort();
+             App.report.img_count_iso_weeks = preprocessedCollection.sort('date').aggregate_array('isoWeek_year').distinct();
+            
+            print("Parameters:",App.report)
+
+            count.evaluate(function (cnt) {
+              if (cnt === 0) {
+                App.ui.forms.updateMessage("No images were found with the specified parameters.", true);
+              } else {
+                
+                // Run the processing
+
+                // Cloud and shadow masking (no gap filling: statistics use valid observations only)
+                App.ui.forms.updateMessage("Applying cloud and shadow mask...", false);
+                var maskedCollection = App.applyCloudMask(preprocessedCollection);
+                // Temporal aggregation; pixels without valid observations are filled and flagged (filled_mask)
+                App.applyTimeAnalysis(maskedCollection, CollectionForFilling);
+                App.ui.forms.updateMessage("Analysis completed. Displaying results…", false);
+                
+                 App.ui.forms.mainPanel_Map.layers().reset();// (re‐add your AOI layer here if you want it to stay visible)
+                // Now show every generated composite on the map:
+                print("Processed collections: ",App.processedCollection )
+                App.displayMedianComposites(App.processedCollection);
+                
+                
+              }
+            });
+          });
+  }
+}),
+      button_download: ui.Button({
+  label: 'Download',
+  style:{width:'150px'},
+  onClick: function () {
+    if (!App.processedCollection) {
+      App.ui.forms.updateMessage("Please generate the data before downloading.", true);
+      return;
+    }
+
+    App.ui.forms.updateMessage("Preparing files for download...", false);
+    
+    // Get the list of bands to export based on checkbox selections
+    var bandsToExport = App.getDerivedBandNames(App.selectedVars);
+    // 2. Manually add the new summary bands to the list
+        bandsToExport = bandsToExport.concat(['cloud_mask_summary', 'shadow_mask_summary', 'pixel_count', 'filled_mask']);
+
+       print("Bands to export:", bandsToExport);
+
+ 
+
+    // Use the stored processed collections
+    var reducedCollectionForExport  = App.processedCollection.select(bandsToExport); // Image or images temporally aggregated 
+    var filteredCollectionsForExport  = {};// Image or images temporally aggregated 
+    
+    // Select bands from any spatially filtered collections that exist
+    Object.keys(App.filteredCollections).forEach(function(filterType) {
+      var originalFilteredCollection = App.filteredCollections[filterType];
+      filteredCollectionsForExport[filterType] = originalFilteredCollection.select(bandsToExport);
+      
+    });
+    
+    var region = App.aoi.geometry();
+    
+    print("////// --- Download --- ////")
+    //print
+    // print(reducedCollectionForExport,"reducedCollection")
+    // Call the export function
+    App.exportModule.exportAll(reducedCollectionForExport, filteredCollectionsForExport, region);
+    
+    
+
+    App.ui.forms.updateMessage("Download process started, check the Tasks tab.", false);
+  }
+}),
+      link_documentation:ui.Label({
+        value: 'Documentation',
+        targetUrl: "https://github.com/carlosgl91/PINV01-528"
+      }),
+      // Checkbox to show/hide the advanced options
+      panel_advancedMasking: ui.Panel({
+        widgets: [
+          ui.Label('Cloud probability threshold (%)'),
+          ui.Textbox({
+            value: 50,
+            onChange: function(value) { 
+              var num = Number(value);
+              if (num >= 0 && num <= 100) { 
+                App.ui.forms.updateMessage('Cloud probability threshold (%): ' + num, false);
+                App.clouds_shadows_params.CLOUD_PROB_THRESHOLD = num;
+                } else {
+                   App.ui.forms.updateMessage("Invalid probability threshold, enter a value between 0 and 100", true);
+                }
+            }
+          }),
+          ui.Label('NIR threshold for shadows (reflectance)'),
+          ui.Slider({
+            min: 0.05, max: 0.45, step: 0.01,value:0.15, 
+            onChange: function(value) { App.clouds_shadows_params.NIR_DARK_THRESHOLD = value; }
+          }),
+          ui.Label('Shadow projection distance (m)'),
+          ui.Slider({
+            min: 10, max: 200, step: 5, value:50, 
+            onChange: function(value) { App.clouds_shadows_params.CLOUD_PROJECTION_DIST = value; }
+          })
+        ],
+        style: {
+          shown: false,
+          padding: '0px 8px'
+        }
+      }),
+      checkbox_advancedMasking: ui.Checkbox({
+          label: 'Adjust advanced masking parameters',
+          value: false,
+          onChange: function(checked) {
+            App.ui.forms.panel_advancedMasking.style().set('shown', checked);
+          }
+        })
+    
+    }
+
+  }
+
+  /////////////////////////////////////////////////////////////////////////////
+
+};
+
+App.init();

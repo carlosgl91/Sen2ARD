@@ -46,17 +46,31 @@ Table 1. Variables processed by the application
 | NDBI | Spectral Index | -1 to +1 | 20m | Normalized Difference Built-up Index |
 | NDWI | Spectral Index | -1 to +1 | 10m | Normalized Difference Water Index |
 
-### 1.2.1 Cloud Filtering
+### 1.2.1 Cloud and Shadow Masking and Gap Filling
 
-Currently, the application performs pixel-level masking of opaque and cirrus clouds based on the QA60 band, and the resulting gaps are filled dynamically depending on the selected temporal aggregation type.
+**Masking.** Each image is masked at the pixel level before any temporal statistic is computed:
 
-- Full Period: A single median image is generated from the entire image collection within the specified date range. This image is used as a filler for all masked images.
+- Clouds: pixels whose [s2cloudless](https://developers.google.com/earth-engine/datasets/catalog/COPERNICUS_S2_CLOUD_PROBABILITY) cloud probability exceeds a user-defined threshold (default 50%), or classified as cloud or cirrus in the Scene Classification Layer (SCL classes 8, 9, 10). The cloud mask is dilated by one pixel.
+- Shadows: cloud shadows are projected from the cloud mask along the solar azimuth (up to a user-defined distance, default 50 m) and retained where the NIR reflectance is low (default < 0.15) and NDVI < 0.4, excluding water (SCL class 6); pixels classified as cloud shadow in the SCL (class 3) are also masked. For the Top of Atmosphere (TOA) collection, which has no SCL band, clouds are based on the probability threshold only and water is excluded using NDWI.
 
-- Quarterly: For each quarter, a specific median is calculated for that quarter, using only the images contained within it. The gaps are filled with the composite of their respective quarter.
+**Temporal statistics from valid observations only.** The mean, median, minimum, maximum and standard deviation of each temporal unit are computed exclusively from valid (cloud- and shadow-free) observations. Masked pixels are *not* filled before computing the statistics, so the dispersion descriptors are not biased by repeated filler values.
 
-- ISO Weeks: To fill the gaps in a weekly image, the median of the quarter to which that week belongs is used. This approach ensures a temporally relevant and statistically robust filling.
+**Gap filling only where no valid observation exists.** Pixels with no valid observation in a temporal unit receive the same statistics computed from a reference collection that is masked with the same procedure:
 
-This system will soon evolve to an optionally parameterized one that will include shadow masking.
+- Full Period: the complete calendar years spanned by the selected period.
+- Quarterly: the images of the same quarter.
+- ISO Weeks: the images of the quarter to which the week belongs.
+
+**Quality bands.** Every output includes:
+
+| Band | Description |
+|---|---|
+| `pixel_count` | Number of valid (cloud- and shadow-free) observations per pixel |
+| `filled_mask` | 1 = pixel without valid observations, filled from the reference collection; 0 = statistics computed from the pixel's own observations |
+| `cloud_mask_summary` | Number of observations flagged as cloud |
+| `shadow_mask_summary` | Number of observations flagged as shadow |
+
+Note that the standard deviation is 0 when `pixel_count` = 1; it is only informative for pixels with two or more valid observations.
 
 ### 1.2.2 Temporal Grouping
 

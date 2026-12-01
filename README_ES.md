@@ -47,17 +47,31 @@ Cuadro 1. Variables procesadas por la aplicación
 | NDBI     | Índice espectral  | -1 a +1      | 20m               | Índice de Diferencia Normalizada de Áreas Construidas |
 | NDWI     | Índice espectral  | -1 a +1      | 10m               | Índice de Diferencia Normalizada de Agua |
 
-### 1.2.1 Filtrado de nubes
+### 1.2.1 Enmascarado de nubes y sombras y relleno de huecos
 
-Actualmente la aplicación realiza un enmascaramiento de nubes opacas y cirrus a nivel del píxel basado en la banda QA60 y los huecos generados son rellenados de manera dinámica y dependiendo del tipo de agregación temporal seleccionada.
+**Enmascarado.** Cada imagen se enmascara a nivel de píxel antes de calcular cualquier estadístico temporal:
 
-- Periodo Completo: Se genera una única imagen mediana a partir de toda la colección de imágenes en el rango de fechas especificado. Esta imagen se utiliza como relleno para todas las imágenes enmascaradas.
+- Nubes: píxeles cuya probabilidad de nube según [s2cloudless](https://developers.google.com/earth-engine/datasets/catalog/COPERNICUS_S2_CLOUD_PROBABILITY) supera un umbral definido por el usuario (por defecto 50 %), o clasificados como nube o cirrus en la capa de clasificación de escena (SCL, clases 8, 9 y 10). La máscara de nubes se dilata un píxel.
+- Sombras: las sombras se proyectan desde la máscara de nubes según el azimut solar (hasta una distancia definida por el usuario, por defecto 50 m) y se conservan donde la reflectancia NIR es baja (por defecto < 0,15) y el NDVI < 0,4, excluyendo el agua (SCL clase 6); también se enmascaran los píxeles clasificados como sombra en la SCL (clase 3). En la colección Tope de la Atmósfera (TOA), que no tiene banda SCL, las nubes se basan solo en el umbral de probabilidad y el agua se excluye mediante el NDWI.
 
-- Trimestral: Para cada trimestre, se calcula una mediana específica para ese trimestre, utilizando únicamente las imágenes contenidas en él. Los huecos se rellenan con el compuesto de su respectivo trimestre.
+**Estadísticos temporales solo con observaciones válidas.** La media, mediana, mínimo, máximo y desviación estándar de cada unidad temporal se calculan exclusivamente con las observaciones válidas (libres de nubes y sombras). Los píxeles enmascarados *no* se rellenan antes de calcular los estadísticos, por lo que los descriptores de dispersión no se sesgan con valores de relleno repetidos.
 
-- Semanas ISO: Para rellenar los huecos de una imagen semanal, se utiliza la mediana del trimestre al que pertenece esa semana. Este enfoque asegura un relleno temporalmente relevante y estadísticamente robusto.
+**Relleno solo donde no hay observaciones válidas.** Los píxeles sin ninguna observación válida en una unidad temporal reciben los mismos estadísticos calculados sobre una colección de referencia enmascarada con el mismo procedimiento:
 
-Este sistema evolucionará muy pronto a uno opcionalmente parametrizado que incluirá el enmascarado de sombras. 
+- Periodo Completo: los años calendario completos que abarca el periodo seleccionado.
+- Trimestral: las imágenes del mismo trimestre.
+- Semanas ISO: las imágenes del trimestre al que pertenece la semana.
+
+**Bandas de calidad.** Cada resultado incluye:
+
+| Banda | Descripción |
+|---|---|
+| `pixel_count` | Número de observaciones válidas (sin nubes ni sombras) por píxel |
+| `filled_mask` | 1 = píxel sin observaciones válidas, rellenado con la colección de referencia; 0 = estadísticos calculados con las observaciones del propio píxel |
+| `cloud_mask_summary` | Número de observaciones marcadas como nube |
+| `shadow_mask_summary` | Número de observaciones marcadas como sombra |
+
+La desviación estándar vale 0 cuando `pixel_count` = 1; solo es informativa en píxeles con dos o más observaciones válidas.
 
 ### 1.2.2 Agrupación temporal
 

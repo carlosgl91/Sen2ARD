@@ -4,7 +4,7 @@ title: "Sen2ARD: Herramienta de procesamiento y generación de Datos Listos para
 abstract: "Sen2ARD es una aplicación de código abierto basada en Google Earth Engine (GEE) diseñada para automatizar el preprocesamiento, análisis temporal y descarga de Datos Listos para el Análisis (Analysis Ready Data - ARD) a partir de la colección Sentinel-2 Surface Reflectance (SR). Esta herramienta fue desarrollada en el marco del proyecto de investigación PINV01-528 apoyado por el CONACYT (Paraguay)."
 type: software
 license: MIT
-version: "1.0.2"
+version: "1.1.0"
 date-released: "2026-12-01"
 repository-code: "https://github.com/carlosgl91/Sen2ARD"
 authors:
