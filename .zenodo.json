@@ -3,6 +3,8 @@
   "description": "Sen2ARD is an open-source application based on Google Earth Engine (GEE) designed to automate the preprocessing, temporal analysis, and download of Analysis Ready Data (ARD) from the Sentinel-2 Surface Reflectance (SR) collection. This tool was developed within the framework of the research project PINV01-528, supported by CONACYT (Paraguay).",
   "upload_type": "software",
   "access_right": "open",
+  "license": "MIT",
+  "version": "1.0.2",
   "creators": [
     {
       "name": "Giménez, Carlos",

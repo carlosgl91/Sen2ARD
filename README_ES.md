@@ -248,5 +248,7 @@ Figura 15. Datos de imágenes resultantes
   
 - La aplicación se encuentra aún en pleno desarrollo e idealmente se incluirán nuevas características en el futuro, en caso de encontrar bugs u otros problemas de funcionamiento favor contactar a carlos.gimenez@showmewhere.com o peperez.estigarribia@pol.una.py
 
+## Licencia
 
-
+El código fuente de Sen2ARD (aplicación GEE en JavaScript y scripts de Python y R) se distribuye bajo la [Licencia MIT](LICENSE).
+La documentación, las figuras y los productos de datos derivados (p. ej. rásters y datos de ocurrencias) se distribuyen bajo [Creative Commons Atribución 4.0 Internacional (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/deed.es).

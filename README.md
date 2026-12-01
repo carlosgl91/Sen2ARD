@@ -241,4 +241,9 @@ Figure 15. Resulting image data
 - It is very important to keep in mind that this application is designed within the GEE API and it has memory limitations for certain types of users, so it is strongly advised not to analyze areas that are too extensive in periods with multiple temporal units.
   
 - The application is still under full development and ideally new features will be included in the future. If you find bugs or other operational problems, please contact carlos.gimenez@showmewhere.com or peperez.estigarribia@pol.una.py# Sen2TimeSeriesARD
-This is the repository of the Sen2TimeSeriesARD Google Earth Engine application, which enables the generation of time series remote sensing data ready for analysis 
+This is the repository of the Sen2TimeSeriesARD Google Earth Engine application, which enables the generation of time series remote sensing data ready for analysis
+
+## License
+
+The Sen2ARD source code (GEE JavaScript application, Python and R scripts) is released under the [MIT License](LICENSE).
+Documentation, figures and any derived data products (e.g. rasters and occurrence data) are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
